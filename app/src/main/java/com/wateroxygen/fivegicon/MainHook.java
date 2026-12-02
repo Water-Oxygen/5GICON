@@ -9,6 +9,7 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
 import android.telephony.TelephonyDisplayInfo;
 import android.util.Log;
 
@@ -78,7 +79,7 @@ public final class MainHook extends XposedModule {
                 if (!config.getBoolean("type_icon_enabled", true)) return original;
 
                 String label = config.getString("label", "5G");
-                if ("5G+".equals(label)) return 5;
+                if ("5G+".equals(label)) return Build.VERSION.SDK_INT >= 31 ? 5 : 3;
                 if ("5G".equals(label) || "NR".equals(label)) return 3;
                 if ("4G+".equals(label)) return 1;
                 return original;
