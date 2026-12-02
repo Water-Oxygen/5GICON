@@ -11,6 +11,7 @@ import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.telephony.TelephonyDisplayInfo;
 import android.widget.ImageView;
 import android.widget.TextView;
 
@@ -31,6 +32,31 @@ public final class MainHook implements IXposedHookLoadPackage {
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
         if (!SYSTEM_UI.equals(lpparam.packageName)) return;
+
+        // Let SystemUI render its own native 5G/4G+ indicator from telephony display state.
+        // This changes display branding only; it does not change the modem's real network.
+        try {
+            XposedBridge.hookAllMethods(TelephonyDisplayInfo.class, "getOverrideNetworkType",
+                    new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    Bundle config = readConfig(
+                            android.app.AndroidAppHelper.currentApplication());
+                    if (!config.getBoolean("type_icon_enabled", true)) return;
+                    String label = config.getString("label", "5G");
+                    if ("5G".equals(label) || "NR".equals(label)) {
+                        param.setResult(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA);
+                    } else if ("5G+".equals(label)) {
+                        param.setResult(android.os.Build.VERSION.SDK_INT >= 31
+                                ? TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED
+                                : TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA);
+                    } else if ("4G+".equals(label)) {
+                        param.setResult(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_CA);
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            XposedBridge.log("5GICON: TelephonyDisplayInfo hook unavailable: " + t);
+        }
 
         XposedBridge.hookAllMethods(TextView.class, "setText", new XC_MethodHook() {
             @Override protected void afterHookedMethod(MethodHookParam param) {
