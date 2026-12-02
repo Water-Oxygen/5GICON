@@ -19,7 +19,7 @@ android {
         targetCompatibility JavaVersion.VERSION_1_8
     }
 
-    packaging {
+    packagingOptions {
         resources {
             merges += ['META-INF/xposed/*']
         }
