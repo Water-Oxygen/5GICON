@@ -13,21 +13,23 @@ import android.os.Build;
 import android.telephony.TelephonyDisplayInfo;
 import android.util.Log;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import io.github.libxposed.api.XposedModule;
+import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam;
 
 /**
- * Replaces SystemUI's loaded mobile signal/network-type drawables.
- *
- * This deliberately changes only presentation resources in SystemUI. It does not
- * alter TelephonyDisplayInfo, ServiceState, modem state, or carrier connectivity.
+ * Applies the configured display-network override at the system-server
+ * TelephonyRegistry boundary, with process-local fallbacks for Phone and
+ * SystemUI. The underlying modem/network registration is never changed.
  */
 public final class MainHook extends XposedModule {
     private static final String TAG = "5GICON";
     private static final String SYSTEM_UI = "com.android.systemui";
+    private static final String PHONE = "com.android.phone";
     private static final Uri CONFIG_URI =
             Uri.parse("content://com.wateroxygen.fivegicon.settings");
     private static final Pattern SIGNAL_LEVEL =
@@ -40,8 +42,24 @@ public final class MainHook extends XposedModule {
 
     @Override
     public void onPackageReady(PackageReadyParam param) {
-        if (!SYSTEM_UI.equals(param.getPackageName())) return;
+        String packageName = param.getPackageName();
 
+        if (SYSTEM_UI.equals(packageName)) {
+            installSystemUiDrawableHooks();
+            installDisplayTypeHook("SystemUI");
+        } else if (PHONE.equals(packageName)) {
+            // Phone process fallback: ensure its own display-info reads use the
+            // same branding override before the value reaches system_server.
+            installDisplayTypeHook("Phone");
+        }
+    }
+
+    @Override
+    public void onSystemServerStarting(SystemServerStartingParam param) {
+        installTelephonyRegistryHook(param.getClassLoader());
+    }
+
+    private void installSystemUiDrawableHooks() {
         int installed = 0;
         try {
             Method getDrawable = Resources.class.getDeclaredMethod(
@@ -60,17 +78,72 @@ public final class MainHook extends XposedModule {
         } catch (Throwable t) {
             log(Log.WARN, TAG, "Cannot hook Resources.getDrawableForDensity", t);
         }
-
-        installDisplayTypeHook();
         log(Log.INFO, TAG, "Installed " + installed + " SystemUI drawable resource hooks");
     }
 
     /**
-     * Compatibility fallback: make SystemUI's own TelephonyDisplayInfo report
-     * a display override. This is presentation-only because the hook is scoped
-     * to SystemUI; phone services and system_server keep the real network state.
+     * Main path: intercept the display-info notification before
+     * TelephonyRegistry stores it and forwards it to listeners. This is the
+     * system-wide display/branding signal, not a change to ServiceState or
+     * the modem's real network type.
      */
-    private void installDisplayTypeHook() {
+    private void installTelephonyRegistryHook(ClassLoader systemServerLoader) {
+        try {
+            Class<?> registryClass = Class.forName(
+                    "com.android.server.TelephonyRegistry", false, systemServerLoader);
+            Method target = null;
+            for (Method method : registryClass.getDeclaredMethods()) {
+                Class<?>[] types = method.getParameterTypes();
+                if ("notifyDisplayInfoChanged".equals(method.getName())
+                        && types.length == 3
+                        && "android.telephony.TelephonyDisplayInfo".equals(types[2].getName())) {
+                    target = method;
+                    break;
+                }
+            }
+            if (target == null) {
+                log(Log.WARN, TAG, "TelephonyRegistry.notifyDisplayInfoChanged not found");
+                return;
+            }
+
+            hook(target).intercept(chain -> {
+                Object originalInfo = chain.getArg(2);
+                if (originalInfo == null) return chain.proceed();
+
+                Bundle config = readConfig(currentApplication());
+                if (!config.getBoolean("type_icon_enabled", true)) {
+                    return chain.proceed();
+                }
+
+                String label = config.getString("label", "5G");
+                int overrideType = getOverrideType(label);
+                if (overrideType < 0) return chain.proceed();
+
+                try {
+                    Class<?> infoClass = originalInfo.getClass();
+                    Method getNetworkType = infoClass.getDeclaredMethod("getNetworkType");
+                    int networkType = (Integer) getNetworkType.invoke(originalInfo);
+                    Constructor<?> constructor = infoClass.getDeclaredConstructor(
+                            int.class, int.class);
+                    constructor.setAccessible(true);
+                    Object replacement = constructor.newInstance(networkType, overrideType);
+
+                    Object[] args = chain.getArgs().toArray(new Object[0]);
+                    args[2] = replacement;
+                    return chain.proceed(args);
+                } catch (Throwable t) {
+                    log(Log.WARN, TAG, "Cannot create overridden TelephonyDisplayInfo", t);
+                    return chain.proceed();
+                }
+            });
+            log(Log.INFO, TAG, "Installed system_server TelephonyRegistry display-info hook");
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "Cannot hook system_server TelephonyRegistry", t);
+        }
+    }
+
+    /** Process-local fallback for Phone and SystemUI. */
+    private void installDisplayTypeHook(String processLabel) {
         try {
             Method getter = TelephonyDisplayInfo.class.getDeclaredMethod("getOverrideNetworkType");
             hook(getter).intercept(chain -> {
@@ -78,16 +151,21 @@ public final class MainHook extends XposedModule {
                 Bundle config = readConfig(currentApplication());
                 if (!config.getBoolean("type_icon_enabled", true)) return original;
 
-                String label = config.getString("label", "5G");
-                if ("5G+".equals(label)) return Build.VERSION.SDK_INT >= 31 ? 5 : 3;
-                if ("5G".equals(label) || "NR".equals(label)) return 3;
-                if ("4G+".equals(label)) return 1;
-                return original;
+                int overrideType = getOverrideType(config.getString("label", "5G"));
+                return overrideType < 0 ? original : overrideType;
             });
-            log(Log.INFO, TAG, "Installed SystemUI TelephonyDisplayInfo compatibility hook");
+            log(Log.INFO, TAG, "Installed " + processLabel + " TelephonyDisplayInfo fallback hook");
         } catch (Throwable t) {
-            log(Log.WARN, TAG, "TelephonyDisplayInfo hook unavailable; drawable replacement remains active", t);
+            log(Log.WARN, TAG, processLabel + " TelephonyDisplayInfo hook unavailable", t);
         }
+    }
+
+    /** Returns -1 when the selected label should preserve the real override. */
+    private static int getOverrideType(String label) {
+        if ("5G+".equals(label)) return Build.VERSION.SDK_INT >= 31 ? 5 : 3;
+        if ("5G".equals(label) || "NR".equals(label)) return 3;
+        if ("4G+".equals(label)) return 1;
+        return -1;
     }
 
     private void hookDrawableMethod(Method method) {
@@ -136,8 +214,6 @@ public final class MainHook extends XposedModule {
     }
 
     private static void copyDrawableTint(Drawable source, Drawable target) {
-        // SystemUI normally applies its tint to the returned Drawable after resource loading.
-        // Copy alpha here; avoid Drawable tint getters which are absent from some compile stubs.
         try {
             target.setAlpha(source.getAlpha());
         } catch (Throwable ignored) {
@@ -145,15 +221,31 @@ public final class MainHook extends XposedModule {
         }
     }
 
+    /**
+     * In system_server currentApplication() is normally null. Fall back to
+     * ActivityThread's system context so the exported settings provider can
+     * still be queried there.
+     */
     private static Context currentApplication() {
         try {
             Class<?> activityThread = Class.forName("android.app.ActivityThread");
             Method method = activityThread.getDeclaredMethod("currentApplication");
             method.setAccessible(true);
-            return (Context) method.invoke(null);
+            Context app = (Context) method.invoke(null);
+            if (app != null) return app;
+
+            Method currentThread = activityThread.getDeclaredMethod("currentActivityThread");
+            currentThread.setAccessible(true);
+            Object thread = currentThread.invoke(null);
+            if (thread != null) {
+                Method getSystemContext = activityThread.getDeclaredMethod("getSystemContext");
+                getSystemContext.setAccessible(true);
+                return (Context) getSystemContext.invoke(thread);
+            }
         } catch (Throwable ignored) {
-            return null;
+            // Settings fallback below remains available.
         }
+        return null;
     }
 
     private static Bundle readConfig(Context context) {
