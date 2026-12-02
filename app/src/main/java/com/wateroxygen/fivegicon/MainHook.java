@@ -40,7 +40,7 @@ public final class MainHook implements IXposedHookLoadPackage {
                     new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     Bundle config = readConfig(
-                            android.app.AndroidAppHelper.currentApplication());
+                            de.robv.android.xposed.AndroidAppHelper.currentApplication());
                     if (!config.getBoolean("type_icon_enabled", true)) return;
                     String label = config.getString("label", "5G");
                     if ("5G".equals(label) || "NR".equals(label)) {
