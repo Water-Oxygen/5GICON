@@ -113,7 +113,7 @@ public final class SettingsActivity extends Activity {
 
         addSection(root, "应用说明");
         TextView note = new TextView(this);
-        note.setText("修改后通常需要重启 SystemUI 才能完整刷新。网络类型设置只改变状态栏显示，不会改变手机实际连接的网络制式。\n\n"
+        note.setText("网络类型设置会动态读取，无需重启手机或 SystemUI；状态栏会在系统下一次网络状态刷新时更新。此功能只改变状态栏显示，不会改变手机实际连接的网络制式。\n\n"
                 + "Android 10–16 选项是本模块提供的外观预设；实际系统内部资源名称和布局会因 ROM 而异。本模块目前以 Android 11 crDroid 为目标，其他版本需逐一适配验证。");
         note.setTextSize(13);
         note.setTextColor(Color.rgb(95, 105, 120));
