@@ -29,10 +29,24 @@ jobs:
         run: gradle assembleDebug --stacktrace
 
       - name: Verify APK signature and LSPosed scopes
+        shell: bash
         run: |
+          set -euo pipefail
           APK="app/build/outputs/apk/debug/app-debug.apk"
-          apksigner verify --verbose "$APK"
-          unzip -p "$APK" META-INF/xposed/scope.list | tee /tmp/scope.list
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner was not found under $ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose "$APK"
+
+          SCOPE_PATH="$(unzip -Z1 "$APK" | grep -E '(^|/)META-INF/xposed/scope\.list$' | head -n 1 || true)"
+          if [ -z "$SCOPE_PATH" ]; then
+            echo "::error::META-INF/xposed/scope.list is missing from the APK"
+            unzip -Z1 "$APK" | grep -i 'scope\|xposed' || true
+            exit 1
+          fi
+          unzip -p "$APK" "$SCOPE_PATH" | tee /tmp/scope.list
           grep -Fxq 'com.android.systemui' /tmp/scope.list
           grep -Fxq 'com.android.phone' /tmp/scope.list
           grep -Fxq 'system' /tmp/scope.list
