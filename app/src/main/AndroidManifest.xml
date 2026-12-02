@@ -17,9 +17,5 @@
             android:authorities="com.wateroxygen.fivegicon.settings"
             android:exported="true"
             android:grantUriPermissions="false" />
-        <meta-data android:name="xposedmodule" android:value="true" />
-        <meta-data android:name="xposeddescription"
-            android:value="Replace the standalone LTE label in the target crDroid SystemUI." />
-        <meta-data android:name="xposedminversion" android:value="82" />
     </application>
 </manifest>
