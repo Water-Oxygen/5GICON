@@ -9,7 +9,7 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Build;
+import android.telephony.TelephonyDisplayInfo;
 import android.util.Log;
 
 import java.lang.reflect.Method;
@@ -60,7 +60,33 @@ public final class MainHook extends XposedModule {
             log(Log.WARN, TAG, "Cannot hook Resources.getDrawableForDensity", t);
         }
 
+        installDisplayTypeHook();
         log(Log.INFO, TAG, "Installed " + installed + " SystemUI drawable resource hooks");
+    }
+
+    /**
+     * Compatibility fallback: make SystemUI's own TelephonyDisplayInfo report
+     * a display override. This is presentation-only because the hook is scoped
+     * to SystemUI; phone services and system_server keep the real network state.
+     */
+    private void installDisplayTypeHook() {
+        try {
+            Method getter = TelephonyDisplayInfo.class.getDeclaredMethod("getOverrideNetworkType");
+            hook(getter).intercept(chain -> {
+                int original = (Integer) chain.proceed();
+                Bundle config = readConfig(currentApplication());
+                if (!config.getBoolean("type_icon_enabled", true)) return original;
+
+                String label = config.getString("label", "5G");
+                if ("5G+".equals(label)) return 5;
+                if ("5G".equals(label) || "NR".equals(label)) return 3;
+                if ("4G+".equals(label)) return 1;
+                return original;
+            });
+            log(Log.INFO, TAG, "Installed SystemUI TelephonyDisplayInfo compatibility hook");
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "TelephonyDisplayInfo hook unavailable; drawable replacement remains active", t);
+        }
     }
 
     private void hookDrawableMethod(Method method) {
@@ -109,11 +135,12 @@ public final class MainHook extends XposedModule {
     }
 
     private static void copyDrawableTint(Drawable source, Drawable target) {
+        // SystemUI normally applies its tint to the returned Drawable after resource loading.
+        // Copy alpha here; avoid Drawable tint getters which are absent from some compile stubs.
         try {
-            target.setTintList(source.getTintList());
-            target.setTintMode(source.getTintMode());
+            target.setAlpha(source.getAlpha());
         } catch (Throwable ignored) {
-            // Older/vendor Drawable implementations may not expose tint metadata.
+            // Keep the replacement drawable usable on vendor implementations.
         }
     }
 
