@@ -1,6 +1,7 @@
 package com.wateroxygen.fivegicon;
 
 import android.content.Context;
+import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -8,11 +9,8 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
-import android.telephony.TelephonyDisplayInfo;
-import android.text.TextUtils;
+import android.os.Build;
 import android.util.Log;
-import android.widget.ImageView;
-import android.widget.TextView;
 
 import java.lang.reflect.Method;
 import java.util.regex.Matcher;
@@ -20,12 +18,19 @@ import java.util.regex.Pattern;
 
 import io.github.libxposed.api.XposedModule;
 
+/**
+ * Replaces SystemUI's loaded mobile signal/network-type drawables.
+ *
+ * This deliberately changes only presentation resources in SystemUI. It does not
+ * alter TelephonyDisplayInfo, ServiceState, modem state, or carrier connectivity.
+ */
 public final class MainHook extends XposedModule {
     private static final String TAG = "5GICON";
     private static final String SYSTEM_UI = "com.android.systemui";
     private static final Uri CONFIG_URI =
             Uri.parse("content://com.wateroxygen.fivegicon.settings");
-    private static final Pattern SIGNAL_LEVEL = Pattern.compile("(?:r_)?signal_([0-4])");
+    private static final Pattern SIGNAL_LEVEL =
+            Pattern.compile("(?:stat_sys_r?_?signal_|ic_qs_signal_(?:full_)?)([0-4])(?:_fully)?");
 
     @Override
     public void onModuleLoaded(ModuleLoadedParam param) {
@@ -35,80 +40,80 @@ public final class MainHook extends XposedModule {
     @Override
     public void onPackageReady(PackageReadyParam param) {
         if (!SYSTEM_UI.equals(param.getPackageName())) return;
+
+        int installed = 0;
         try {
-            // Hook the display-state accessor in the process that actually renders the status bar.
-            Method overrideType = TelephonyDisplayInfo.class.getDeclaredMethod(
-                    "getOverrideNetworkType");
-            hook(overrideType).intercept(chain -> {
-                int original = (Integer) chain.proceed();
-                Bundle config = readConfig(currentApplication());
-                if (!config.getBoolean("type_icon_enabled", true)) return original;
-                String label = config.getString("label", "5G");
-                if ("5G".equals(label) || "NR".equals(label)) {
-                    return TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA;
-                }
-                if ("5G+".equals(label)) {
-                    return android.os.Build.VERSION.SDK_INT >= 31
-                            ? TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED
-                            : TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA;
-                }
-                if ("4G+".equals(label)) {
-                    return TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_CA;
-                }
-                return original;
-            });
-
-            Method setText = TextView.class.getDeclaredMethod("setText", CharSequence.class);
-            hook(setText).intercept(chain -> {
-                Object value = chain.getArg(0);
-                if (value instanceof CharSequence
-                        && "LTE".contentEquals(((CharSequence) value).toString().trim())) {
-                    Bundle config = readConfig((Context) ((TextView) chain.getThisObject()).getContext());
-                    if (config.getBoolean("type_icon_enabled", true)) {
-                        String label = config.getString("label", "5G");
-                        if (!TextUtils.isEmpty(label) && !"LTE".equals(label)) {
-                            return chain.proceed(new Object[]{label});
-                        }
-                    }
-                }
-                return chain.proceed();
-            });
-
-            Method setImageResource = ImageView.class.getDeclaredMethod("setImageResource", int.class);
-            hook(setImageResource).intercept(chain -> {
-                ImageView view = (ImageView) chain.getThisObject();
-                int resourceId = (Integer) chain.getArg(0);
-                String name;
-                try {
-                    name = view.getResources().getResourceEntryName(resourceId);
-                } catch (Throwable ignored) {
-                    return chain.proceed();
-                }
-                Bundle config = readConfig(view.getContext());
-                if (config.getBoolean("signal_enabled", true)
-                        && (name.startsWith("stat_sys_signal_")
-                        || name.startsWith("stat_sys_r_signal_")) && !name.contains("null")) {
-                    Matcher matcher = SIGNAL_LEVEL.matcher(name);
-                    if (matcher.find()) {
-                        int level = Integer.parseInt(matcher.group(1));
-                        view.setImageDrawable(new SignalStrengthDrawable(
-                                level, config.getString("style", "android11")));
-                        return null;
-                    }
-                }
-                if (config.getBoolean("type_icon_enabled", true)
-                        && name.startsWith("stat_sys_data_fully_connected_lte")) {
-                    String label = config.getString("label", "5G");
-                    if (!TextUtils.isEmpty(label) && !"LTE".equals(label)) {
-                        view.setImageDrawable(new NetworkTypeDrawable(label));
-                        return null;
-                    }
-                }
-                return chain.proceed();
-            });
-            log(Log.INFO, TAG, "SystemUI hooks installed");
+            Method getDrawable = Resources.class.getDeclaredMethod(
+                    "getDrawable", int.class, Resources.Theme.class);
+            hookDrawableMethod(getDrawable);
+            installed++;
         } catch (Throwable t) {
-            log(Log.ERROR, TAG, "Failed to install SystemUI hooks", t);
+            log(Log.WARN, TAG, "Cannot hook Resources.getDrawable(id, theme)", t);
+        }
+
+        try {
+            Method getDrawableForDensity = Resources.class.getDeclaredMethod(
+                    "getDrawableForDensity", int.class, int.class, Resources.Theme.class);
+            hookDrawableMethod(getDrawableForDensity);
+            installed++;
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "Cannot hook Resources.getDrawableForDensity", t);
+        }
+
+        log(Log.INFO, TAG, "Installed " + installed + " SystemUI drawable resource hooks");
+    }
+
+    private void hookDrawableMethod(Method method) {
+        hook(method).intercept(chain -> {
+            Drawable original = (Drawable) chain.proceed();
+            if (original == null) return null;
+
+            Resources resources = (Resources) chain.getThisObject();
+            int resourceId = (Integer) chain.getArg(0);
+            String name;
+            try {
+                name = resources.getResourceEntryName(resourceId);
+            } catch (Throwable ignored) {
+                return original;
+            }
+
+            Bundle config = readConfig(currentApplication());
+            Drawable replacement = replaceDrawable(name, original, config);
+            return replacement == null ? original : replacement;
+        });
+    }
+
+    private static Drawable replaceDrawable(String name, Drawable original, Bundle config) {
+        if (config.getBoolean("signal_enabled", true)) {
+            Matcher matcher = SIGNAL_LEVEL.matcher(name);
+            if (matcher.matches()) {
+                int level = Integer.parseInt(matcher.group(1));
+                SignalStrengthDrawable replacement = new SignalStrengthDrawable(
+                        level, config.getString("style", "android11"));
+                copyDrawableTint(original, replacement);
+                return replacement;
+            }
+        }
+
+        if (config.getBoolean("type_icon_enabled", true)
+                && (name.startsWith("stat_sys_data_fully_connected_lte")
+                || name.startsWith("stat_sys_data_connected_lte"))) {
+            String label = config.getString("label", "5G");
+            if (label != null && !label.isEmpty() && !"LTE".equals(label)) {
+                NetworkTypeDrawable replacement = new NetworkTypeDrawable(label);
+                copyDrawableTint(original, replacement);
+                return replacement;
+            }
+        }
+        return null;
+    }
+
+    private static void copyDrawableTint(Drawable source, Drawable target) {
+        try {
+            target.setTintList(source.getTintList());
+            target.setTintMode(source.getTintMode());
+        } catch (Throwable ignored) {
+            // Older/vendor Drawable implementations may not expose tint metadata.
         }
     }
 
@@ -165,8 +170,11 @@ public final class MainHook extends XposedModule {
                 float top = 17f - heights[i];
                 float right = x + 3.5f;
                 if (i < level) {
-                    if ("android10".equals(style)) canvas.drawRect(x, top, right, 17f, paint);
-                    else canvas.drawRoundRect(x, top, right, 17f, radius, radius, paint);
+                    if ("android10".equals(style)) {
+                        canvas.drawRect(x, top, right, 17f, paint);
+                    } else {
+                        canvas.drawRoundRect(x, top, right, 17f, radius, radius, paint);
+                    }
                 } else {
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(0.65f);
@@ -177,6 +185,7 @@ public final class MainHook extends XposedModule {
             }
             canvas.restoreToCount(save);
         }
+
         @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
         @Override public void setColorFilter(android.graphics.ColorFilter filter) {
             paint.setColorFilter(filter); invalidateSelf();
@@ -189,6 +198,7 @@ public final class MainHook extends XposedModule {
     public static final class NetworkTypeDrawable extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final String label;
+
         NetworkTypeDrawable(String label) {
             this.label = label;
             paint.setColor(Color.WHITE);
@@ -196,6 +206,7 @@ public final class MainHook extends XposedModule {
                     "sans-serif-condensed", android.graphics.Typeface.BOLD));
             paint.setTextAlign(Paint.Align.CENTER);
         }
+
         @Override public void draw(Canvas canvas) {
             Rect b = getBounds();
             if (b.width() <= 0 || b.height() <= 0) return;
@@ -207,6 +218,7 @@ public final class MainHook extends XposedModule {
             canvas.drawText(label, 12f, 9f - (fm.ascent + fm.descent) / 2f, paint);
             canvas.restoreToCount(save);
         }
+
         @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
         @Override public void setColorFilter(android.graphics.ColorFilter filter) {
             paint.setColorFilter(filter); invalidateSelf();
