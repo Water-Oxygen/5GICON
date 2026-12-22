@@ -366,10 +366,10 @@ public final class MainHook extends XposedModule {
             // Fill nearly the entire drawable viewport. The previous 3.4px bars
             // occupied barely 17px of a 24px canvas and looked tiny in the
             // compact status bar on small watch displays.
-            float[] heights = {7.0f, 10.0f, 13.5f, 17.0f};
-            float gap = "android12".equals(style) ? 0.65f : 0.45f;
-            float barWidth = "android14".equals(style) ? 4.9f : 4.8f;
-            float x = 0.45f;
+            float[] heights = {7.5f, 10.5f, 14.0f, 17.5f};
+            float gap = "android12".equals(style) ? 0.50f : 0.40f;
+            float barWidth = "android14".equals(style) ? 5.2f : 5.1f;
+            float x = 0.25f;
             for (int i = 0; i < 4; i++) {
                 float top = 17f - heights[i];
                 float right = x + barWidth;
