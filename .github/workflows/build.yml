@@ -3,6 +3,8 @@ name: Build 5GICON
 on:
   push:
     branches: [ main ]
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
@@ -23,13 +25,36 @@ jobs:
         with:
           gradle-version: '7.6.4'
 
-      - name: Build debug APK
+      - name: Build debug APK with runner-generated debug signature
         run: gradle assembleDebug --stacktrace
+
+      - name: Verify APK signature and LSPosed scopes
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner was not found under $ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose "$APK"
+
+          SCOPE_PATH="$(unzip -Z1 "$APK" | grep -E '(^|/)META-INF/xposed/scope\.list$' | head -n 1 || true)"
+          if [ -z "$SCOPE_PATH" ]; then
+            echo "::error::META-INF/xposed/scope.list is missing from the APK"
+            unzip -Z1 "$APK" | grep -i 'scope\|xposed' || true
+            exit 1
+          fi
+          unzip -p "$APK" "$SCOPE_PATH" | tee /tmp/scope.list
+          grep -Fxq 'com.android.systemui' /tmp/scope.list
+          grep -Fxq 'com.android.phone' /tmp/scope.list
+          grep -Fxq 'system' /tmp/scope.list
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: 5GICON-debug
+          name: 5GICON-debug-random-signature
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
