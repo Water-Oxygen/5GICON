@@ -363,16 +363,19 @@ public final class MainHook extends XposedModule {
             int save = canvas.save();
             canvas.translate(b.left, b.top);
             canvas.scale(b.width() / 24f, b.height() / 18f);
-            float[] heights = {4.5f, 7.5f, 10.5f, 14f};
-            float gap = "android12".equals(style) ? 1.25f : 0.85f;
-            float barWidth = "android14".equals(style) ? 3.8f : 3.4f;
-            float x = 1f;
+            // Fill nearly the entire drawable viewport. The previous 3.4px bars
+            // occupied barely 17px of a 24px canvas and looked tiny in the
+            // compact status bar on small watch displays.
+            float[] heights = {7.0f, 10.0f, 13.5f, 17.0f};
+            float gap = "android12".equals(style) ? 0.65f : 0.45f;
+            float barWidth = "android14".equals(style) ? 4.9f : 4.8f;
+            float x = 0.45f;
             for (int i = 0; i < 4; i++) {
                 float top = 17f - heights[i];
                 float right = x + barWidth;
                 boolean active = i < level;
                 paint.setStyle(active ? Paint.Style.FILL : Paint.Style.STROKE);
-                paint.setStrokeWidth(0.75f);
+                paint.setStrokeWidth(1.0f);
                 float radius;
                 if ("android10".equals(style)) {
                     radius = 0f;
@@ -438,8 +441,8 @@ public final class MainHook extends XposedModule {
             invalidateSelf();
         }
         @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
-        @Override public int getIntrinsicWidth() { return 24; }
-        @Override public int getIntrinsicHeight() { return 18; }
+        @Override public int getIntrinsicWidth() { return 30; }
+        @Override public int getIntrinsicHeight() { return 22; }
     }
 
     public static final class NetworkTypeDrawable extends Drawable {
